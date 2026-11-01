@@ -413,12 +413,14 @@ input[type=color]{width:100%;height:38px;border:1px solid var(--line);border-rad
         </div>
         <div class="field">
           <span class="lbl">Giọng đọc</span>
-          <div class="seg three" id="vmode"><button data-v="none" class="on">Không giọng đọc</button><button data-v="ai">Giọng AI (Google)</button><button data-v="upload">Tải giọng đọc lên</button></div>
+          <div class="seg three" id="vmode"><button data-v="none" class="on">Không giọng đọc</button><button data-v="ai">Giọng AI (ElevenLabs, Google)</button><button data-v="upload">Tải giọng đọc lên</button></div>
           <div id="voicePanel" style="display:grid;gap:12px" hidden>
             <div class="grid g2" id="aiVoiceBox" hidden>
               <div class="field"><span class="lbl">Giọng đọc</span>
                 <div class="row" style="flex-wrap:nowrap"><select id="ttsVoice" style="flex:1;min-width:0"></select><button class="btn small" id="ttsTry">▶ Nghe thử</button></div>
-                <span class="hint" id="ttsNote">Bấm Nghe thử để nghe một câu mẫu của giọng đang chọn.</span></div>
+                <span class="hint" id="ttsNote">Bấm Nghe thử để nghe một câu mẫu của giọng đang chọn.</span>
+                <div class="field" id="elModelBox" hidden><span class="lbl">Model ElevenLabs</span>
+                  <select id="elModel"><option value="eleven_v3">Eleven v3: tự nhiên, giàu cảm xúc nhất</option><option value="eleven_multilingual_v2">Multilingual v2: ổn định</option><option value="eleven_flash_v2_5">Flash v2.5: nhanh, tốn ít credit nhất</option><option value="eleven_turbo_v2_5">Turbo v2.5: nhanh, chất lượng khá</option></select></div></div>
               <div class="field"><span class="lbl">Tốc độ đọc: <b id="ttsRateO">1.0×</b></span><input type="range" id="ttsRate" min="0.7" max="1.3" step="0.05" value="1">
                 <span class="hint">0.7 = chậm rãi · 1.0 = bình thường · 1.3 = nhanh</span></div>
             </div>
@@ -678,7 +680,7 @@ function seekTo(v, t) {
 async function ensureEl(s) {
   if (s.kind !== 'video' || s.el) return s;
   const el = document.createElement('video'); el.preload = 'auto'; el.playsInline = true;
-  el.src = URL.createObjectURL(s.blob); await once(el, 'loadeddata'); s.el = el; return s;
+  el.src = URL.createObjectURL(s.blob); await once(el, 'loadedmetadata'); s.el = el; return s;
 }
 // read a File/Blob into a playable source with meta + thumbnail
 async function loadSource(blob, name) {
@@ -698,19 +700,29 @@ function quality(s) {
 }
 
 /* ================= REMIX page ================= */
-function loadRemixExamples() { S.remixSources = [makeSynth('mau_01', 18, 200, 'VÍ DỤ'), makeSynth('mau_02', 20, 330, 'VÍ DỤ'), makeSynth('mau_03', 17, 30, 'VÍ DỤ')]; renderList(); }
-async function addRemixFiles(files) {
-  const vids = [...files].filter(f => f.type.startsWith('video'));
-  if (!vids.length || S.busy) return;
-  if (S.remixSources.some(s => s.example)) S.remixSources = [];
-  for (const f of vids) {
-    if (S.remixSources.length >= MAXSRC) break;
-    const s = await loadSource(f, f.name);
-    if (!s) { setStatus(`Không đọc được "${f.name}". Hãy thử file MP4 (H.264).`, true); continue; }
-    S.remixSources.push(s); renderList();
-  }
-}
 const drop = $('#drop');
+function loadRemixExamples() { S.remixSources = [makeSynth('mau_01', 18, 200, 'VÍ DỤ'), makeSynth('mau_02', 20, 330, 'VÍ DỤ'), makeSynth('mau_03', 17, 30, 'VÍ DỤ')]; renderList(); }
+// phones hand over large files slowly; read a few at once and show progress instead of one by one
+const isVideoFile = f => f.type.startsWith('video') || /\.(mp4|mov|m4v|webm|3gp|mkv)$/i.test(f.name);
+async function loadMany(files, onProgress) {
+  const out = new Array(files.length); let next = 0, done = 0;
+  const worker = async () => { while (next < files.length) { const k = next++; out[k] = await loadSource(files[k], files[k].name).catch(() => null); onProgress(++done, files.length); } };
+  await Promise.all([worker(), worker(), worker()]);
+  return out;
+}
+async function addRemixFiles(files) {
+  const vids = [...files].filter(isVideoFile).slice(0, MAXSRC);
+  if (!vids.length || S.busy) return;
+  const label = drop.innerHTML;
+  const loaded = await loadMany(vids, (d, n) => { drop.innerHTML = `⏳ Đang đọc video ${d}/${n}… <b>(máy đọc trực tiếp, không tải lên mạng)</b>`; });
+  drop.innerHTML = label;
+  if (S.remixSources.some(s => s.example)) S.remixSources = [];
+  loaded.forEach((s, k) => {
+    if (!s) { setStatus(`Không đọc được "${vids[k].name}". Hãy thử file MP4 (H.264).`, true); return; }
+    if (S.remixSources.length < MAXSRC) S.remixSources.push(s);
+  });
+  renderList();
+}
 drop.addEventListener('click', () => $('#vfiles').click());
 drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#vfiles').click(); } });
 $('#vfiles').addEventListener('change', e => { addRemixFiles(e.target.files); e.target.value = ''; });
@@ -852,13 +864,15 @@ function renderScenes() {
 $('#clipFiles').addEventListener('change', e => { if (addTarget) addClips(addTarget, e.target.files); e.target.value = ''; });
 async function addClips(sc, files) {
   const p = curProj(); if (!p || S.busy) return;
-  for (const f of [...files].filter(f => f.type.startsWith('video'))) {
-    const s = await loadSource(f, f.name);
-    if (!s) { setStatus(`Không đọc được "${f.name}".`, true); continue; }
-    if (!p.example) await DB.put('clips', { id: s.id, name: s.name, blob: f, size: f.size, dur: s.dur, w: s.w, h: s.h, thumb: s.thumb });
-    sc.clips.push(s); renderScenes();
-  }
-  saveProj(p); renderStore();
+  const vids = [...files].filter(isVideoFile); if (!vids.length) return;
+  const hint = [...$$('#scenes .scene')][p.scenes.indexOf(sc)]?.querySelector('.hint');
+  const loaded = await loadMany(vids, (d, n) => { if (hint) hint.textContent = `⏳ Đang đọc clip ${d}/${n}…`; });
+  loaded.forEach((s, k) => {
+    if (!s) { setStatus(`Không đọc được "${vids[k].name}".`, true); return; }
+    if (!p.example) DB.put('clips', { id: s.id, name: s.name, blob: vids[k], size: vids[k].size, dur: s.dur, w: s.w, h: s.h, thumb: s.thumb });
+    sc.clips.push(s);
+  });
+  renderScenes(); saveProj(p); renderStore();
 }
 $('#sceneAdd').onclick = () => { const p = curProj(); if (!p) return; p.scenes.push({ id: uid(), name: `Phân cảnh ${p.scenes.length + 1}`, clips: [] }); saveProj(p); renderScenes(); };
 function checkSourceWarn() {
@@ -1149,7 +1163,7 @@ let voiceMode = 'none', pickMode = 'auto';
 const voiceRows = [], voiceEl = $('#voice');
 const HOW_VOICE = '<b>Lồng giọng CapCut:</b> 1) Bấm "AI viết kịch bản" hoặc tự gõ lời cho từng video. 2) Bấm "Copy lời", dán vào CapCut, dùng <b>Chuyển văn bản thành giọng nói</b> rồi xuất file MP3 (hoặc xuất video, hệ thống chỉ lấy tiếng). 3) Tải file lên đúng ô của video đó. Video dài bằng giọng đọc, phụ đề chạy theo lời.';
 const HOW_SCRIPT = '<b>Dựng theo kịch bản:</b> viết hoặc dán kịch bản cho từng video, <b>mỗi dòng một câu</b>. AI xem từng cảnh quay, chọn cảnh có nội dung khớp với từng câu rồi ghép theo đúng thứ tự câu. Tải giọng đọc lên (tùy chọn) thì mỗi câu dài đúng theo giọng; không có giọng thì thời lượng ước theo độ dài chữ.';
-const HOW_AI = '<b>Giọng AI (Google):</b> mỗi video một kịch bản. Để trống thì AI tự viết từ mô tả sản phẩm, hoặc bấm "AI viết kịch bản" để xem và sửa trước. Mỗi câu được đọc riêng nên phụ đề khớp đúng từng câu, video dài bằng giọng đọc.';
+const HOW_AI = '<b>Giọng AI (ElevenLabs hoặc Google):</b> mỗi video một kịch bản. Để trống thì AI tự viết từ mô tả sản phẩm, hoặc bấm "AI viết kịch bản" để xem và sửa trước. Mỗi câu được đọc riêng nên phụ đề khớp đúng từng câu, video dài bằng giọng đọc.';
 function syncVoicePanel() {
   $('#voicePanel').hidden = !(voiceMode !== 'none' || pickMode === 'script');
   $('#vHow').innerHTML = pickMode === 'script' ? HOW_SCRIPT : voiceMode === 'ai' ? HOW_AI : HOW_VOICE;
@@ -1166,28 +1180,44 @@ const rowVoice = r => !r ? null : voiceMode === 'ai' ? (r.ai || null) : (r.url ?
 
 /* ---------- Google voices: one request per sentence, joined into one track with known line timings ---------- */
 let decCtx = null;
+// voice values: "el:<voice_id>" for ElevenLabs, "g:<name>" for Google
 async function loadVoices() {
-  const sel = $('#ttsVoice'); if (!health.tts) { sel.innerHTML = '<option value="">Máy chủ chưa bật giọng Google</option>'; $('#ttsTry').disabled = true; return; }
-  try {
-    const list = await api('voices'), cur = (() => { try { return localStorage.getItem('rs-voice'); } catch (e) { return null; } })();
-    const order = ['Chirp3-HD', 'Chirp-HD', 'Neural2', 'Wavenet', 'Standard'], gender = { FEMALE: 'Nữ', MALE: 'Nam' };
-    sel.innerHTML = '';
-    for (const type of [...order, ...new Set(list.map(v => v.type).filter(t => !order.includes(t)))]) {
-      const vs = list.filter(v => v.type === type); if (!vs.length) continue;
-      const g = document.createElement('optgroup'); g.label = type === 'Standard' ? 'Standard (rẻ nhất)' : type; sel.appendChild(g);
-      for (const v of vs) { const o = document.createElement('option'); o.value = v.name; o.textContent = `${v.name.replace('vi-VN-', '')} · ${gender[v.gender] || v.gender}`; g.appendChild(o); }
-    }
-    sel.value = list.some(v => v.name === cur) ? cur : (list.find(v => v.name === 'vi-VN-Neural2-A') || list[0])?.name;
-    $('#ttsTry').disabled = false;
-  } catch (e) { sel.innerHTML = '<option value="">Không tải được danh sách giọng</option>'; $('#ttsNote').textContent = e.message || 'Lỗi'; }
+  const sel = $('#ttsVoice'); sel.innerHTML = '';
+  if (!health.tts && !health.el) { sel.innerHTML = '<option value="">Máy chủ chưa bật giọng AI</option>'; $('#ttsTry').disabled = true; return; }
+  const cur = (() => { try { return localStorage.getItem('rs-voice'); } catch (e) { return null; } })(), all = [], errs = [];
+  const group = (label, items) => { if (!items.length) return; const g = document.createElement('optgroup'); g.label = label; items.forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; g.appendChild(o); all.push(v); }); sel.appendChild(g); };
+  if (health.el) try {
+    const list = await api('el/voices'), gender = { female: 'Nữ', male: 'Nam' };
+    const label = v => `${v.name}${v.gender ? ' · ' + (gender[v.gender] || v.gender) : ''}${v.accent ? ' · ' + v.accent : ''}`;
+    const vi = list.filter(v => /viet|vi\b/i.test(v.language + ' ' + v.accent + ' ' + v.name));
+    group('ElevenLabs · giọng Việt của bạn', vi.map(v => ['el:' + v.id, label(v)]));
+    group('ElevenLabs · giọng khác (đọc được tiếng Việt)', list.filter(v => !vi.includes(v)).map(v => ['el:' + v.id, label(v)]));
+  } catch (e) { errs.push(e.message); }
+  if (health.tts) try {
+    const list = await api('voices'), order = ['Chirp3-HD', 'Chirp-HD', 'Neural2', 'Wavenet', 'Standard'], gender = { FEMALE: 'Nữ', MALE: 'Nam' };
+    for (const type of [...order, ...new Set(list.map(v => v.type).filter(t => !order.includes(t)))])
+      group('Google · ' + (type === 'Standard' ? 'Standard (rẻ nhất)' : type), list.filter(v => v.type === type).map(v => ['g:' + v.name, `${v.name.replace('vi-VN-', '')} · ${gender[v.gender] || v.gender}`]));
+  } catch (e) { errs.push(e.message); }
+  if (!all.length) { sel.innerHTML = '<option value="">Không tải được danh sách giọng</option>'; $('#ttsNote').textContent = errs.join(' · ') || 'Lỗi'; $('#ttsTry').disabled = true; return; }
+  sel.value = all.includes(cur) ? cur : (all.find(v => v === 'g:vi-VN-Neural2-A') || all[0]);
+  if (health.elModel) $('#elModel').value = (() => { try { return localStorage.getItem('rs-elmodel'); } catch (e) { return null; } })() || health.elModel;
+  $('#ttsTry').disabled = false; syncVoiceUI();
+  if (errs.length) $('#ttsNote').textContent = errs.join(' · ');
 }
-$('#ttsVoice').onchange = () => { try { localStorage.setItem('rs-voice', $('#ttsVoice').value); } catch (e) {} };
+function syncVoiceUI() { $('#elModelBox').hidden = !$('#ttsVoice').value.startsWith('el:'); $('#ttsRate').max = $('#ttsVoice').value.startsWith('el:') ? '1.2' : '1.3'; }
+$('#ttsVoice').onchange = () => { try { localStorage.setItem('rs-voice', $('#ttsVoice').value); } catch (e) {} syncVoiceUI(); };
+$('#elModel').onchange = () => { try { localStorage.setItem('rs-elmodel', $('#elModel').value); } catch (e) {} };
+function ttsCall(text, voice, rate) {
+  return voice.startsWith('el:') ? api('el/tts', { text, voice: voice.slice(3), rate, model: $('#elModel').value }, true)
+    : api('tts', { text, voice: voice.replace(/^g:/, ''), rate }, true);
+}
+const voiceLabel = v => $('#ttsVoice').selectedOptions[0]?.textContent?.split(' · ')[0] || v;
 $('#ttsRate').oninput = e => { $('#ttsRateO').textContent = (+e.target.value).toFixed(2).replace(/0$/, '') + '×'; };
 const tryAudio = new Audio();
 $('#ttsTry').onclick = async () => {
   const b = $('#ttsTry'); b.disabled = true; $('#ttsNote').textContent = 'Đang tạo giọng…';
   try {
-    const buf = await api('tts', { text: 'Xin chào cả nhà! Hôm nay mình giới thiệu một sản phẩm cực hay, bấm vào giỏ hàng để nhận ưu đãi nhé.', voice: $('#ttsVoice').value, rate: +$('#ttsRate').value }, true);
+    const buf = await ttsCall('Xin chào cả nhà! Hôm nay mình giới thiệu một sản phẩm cực hay, bấm vào giỏ hàng để nhận ưu đãi nhé.', $('#ttsVoice').value, +$('#ttsRate').value);
     tryAudio.src = URL.createObjectURL(new Blob([buf], { type: 'audio/mpeg' })); await tryAudio.play(); $('#ttsNote').textContent = 'Đang phát câu mẫu.';
   } catch (e) { $('#ttsNote').textContent = e.message || 'Không tạo được giọng.'; }
   finally { b.disabled = false; }
@@ -1204,16 +1234,16 @@ async function synthRow(r) {
   const voice = $('#ttsVoice').value, rate = +$('#ttsRate').value, lines = scriptLines(r.text);
   if (!voice) throw 'Chưa chọn được giọng Google.';
   if (!lines.length) throw 'Kịch bản trống.';
-  const key = voice + '|' + rate + '|' + lines.join('\n');
+  const key = voice + (voice.startsWith('el:') ? '/' + $('#elModel').value : '') + '|' + rate + '|' + lines.join('\n');
   if (r.ai?.key === key) return r.ai;
   decCtx = decCtx || new AudioContext();
   const bufs = [];
-  for (const ln of lines) bufs.push(await decCtx.decodeAudioData(await api('tts', { text: ln, voice, rate }, true)));
+  for (const ln of lines) bufs.push(await decCtx.decodeAudioData(await ttsCall(ln, voice, rate)));
   const sr = bufs[0].sampleRate, gap = Math.round(sr * 0.12), total = bufs.reduce((a, b) => a + b.length + gap, 0);
   const out = decCtx.createBuffer(1, total, sr), data = out.getChannelData(0); let pos = 0;
   for (const b of bufs) { data.set(b.getChannelData(0), pos); pos += b.length + gap; }
   if (r.ai?.url) URL.revokeObjectURL(r.ai.url);
-  r.ai = { key, url: URL.createObjectURL(wavFromBuffer(out)), dur: total / sr, lineDurs: bufs.map(b => b.duration + gap / sr), lines, name: voice.replace('vi-VN-', 'Giọng ') };
+  r.ai = { key, url: URL.createObjectURL(wavFromBuffer(out)), dur: total / sr, lineDurs: bufs.map(b => b.duration + gap / sr), lines, name: 'Giọng ' + voiceLabel(voice) };
   return r.ai;
 }
 function subsFromLines(lines, durs) {
@@ -1628,7 +1658,7 @@ $('#go').onclick = async () => {
     await ensureAudio(curSources()); await ensureFont();
     let jobs = null;
     if (voiceMode === 'ai') {
-      if (!health.tts) throw 'Máy chủ chưa cấu hình GOOGLE_TTS_API_KEY nên chưa dùng được giọng AI.';
+      if (!health.tts && !health.el) throw 'Máy chủ chưa cấu hình ELEVENLABS_API_KEY hoặc GOOGLE_TTS_API_KEY nên chưa dùng được giọng AI.';
       while (voiceRows.length < n) voiceRows.push({ text: '', url: '', dur: 0, name: '' });
       const empty = Array.from({ length: n }, (_, i) => i).filter(i => !voiceRows[i].text.trim());
       if (empty.length) {

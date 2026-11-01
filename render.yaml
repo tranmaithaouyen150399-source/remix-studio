@@ -12,7 +12,11 @@ services:
         sync: false
       - key: GOOGLE_TTS_API_KEY
         sync: false
+      - key: ELEVENLABS_API_KEY
+        sync: false
       - key: APP_PASSWORD
         sync: false
+      - key: ELEVENLABS_MODEL
+        value: eleven_v3
       - key: CLAUDE_MODEL
         value: claude-opus-5-5
